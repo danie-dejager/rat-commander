@@ -86,7 +86,8 @@ impl AppState {
             {
                 self.menu = Some(
                     MenuBarState::new(idx, &self.session_list(), self.side_remote())
-                        .with_sort(self.panel_sorts()),
+                        .with_sort(self.panel_sorts())
+                        .with_dotfiles(self.panel_hide_dotfiles()),
                 );
                 self.alt_hint = false;
                 return Flow::Continue;
@@ -301,6 +302,7 @@ impl AppState {
                 self.panels[side].sort.dirs_first = !self.panels[side].sort.dirs_first;
                 self.panels[side].resort();
             }
+            MenuAction::ToggleHidden(side) => self.toggle_dotfiles(side).await,
             MenuAction::SwapPanels => self.panels.swap(0, 1),
             MenuAction::Refresh => self.reload_all().await,
             MenuAction::ToggleSplit => self.split = self.split.toggle(),
@@ -565,6 +567,8 @@ impl AppState {
             //    column: one column height in entries, clamped to the ends so the
             //    first column's Left lands on the top-left and the last column's
             //    Right lands on the very bottom) --
+            KeyCode::Left if self.lynx_motion() => self.lynx_up().await,
+            KeyCode::Right if self.lynx_motion() => self.lynx_down().await,
             KeyCode::Left => {
                 let empty = self.cmd.is_empty();
                 let p = &mut self.panels[self.active];
@@ -640,6 +644,8 @@ impl AppState {
             // persistent listing filter (which used to hold the plain Alt-I).
             KeyCode::Char('i') if alt && !ctrl => self.sync_other_panel().await,
             KeyCode::Char('I') if alt && !ctrl => self.open_panel_filter(),
+            // Alt-. shows / hides dotfiles (Midnight Commander's key for it).
+            KeyCode::Char('.') if alt && !ctrl => self.toggle_dotfiles(self.active).await,
             // Alt-O shows the cursor's directory on the other panel and steps on.
             KeyCode::Char('o') if alt && !ctrl => self.chdir_other_panel().await,
             // Alt-T cycles the listing type (full / brief / details / tree / 3D).
@@ -864,18 +870,73 @@ impl AppState {
             }
             return self.open_or_execute_under_cursor().await;
         };
+        self.navigate_active(newcwd, focus).await;
+        Flow::Continue
+    }
+
+    /// Move the active panel to `newcwd`, focusing `focus` there — the
+    /// navigation half of Enter, shared by the lynx-like arrows.
+    pub(in crate::app::state) async fn navigate_active(
+        &mut self,
+        newcwd: VfsPath,
+        focus: Option<String>,
+    ) {
         // Re-resolve the backend: navigation may cross backends (local↔archive).
         let backend = match self.registry.resolve(&newcwd) {
             Ok(b) => b,
             Err(e) => {
                 self.show_error(format!("Cannot open location: {e}"));
-                return Flow::Continue;
+                return;
             }
         };
         // Atomic move: if the target can't be listed (e.g. permission denied),
         // the panel stays where it is rather than getting stuck in it.
         self.active_panel().try_enter(newcwd, backend, focus.as_deref()).await;
-        Flow::Continue
+    }
+
+    /// Whether Left/Right move through the directory tree in the active panel
+    /// (the lynx-like motion setting): only with the command line empty, and
+    /// only in a single-column listing — the multi-column Brief view and the
+    /// Thumbnails grid keep the arrows for moving sideways, as Midnight
+    /// Commander does, and the other views have no listing to walk.
+    fn lynx_motion(&self) -> bool {
+        let p = &self.panels[self.active];
+        self.config.lynx_navigation
+            && self.cmd.is_empty()
+            && matches!(p.format, ViewFormat::Full | ViewFormat::Brief)
+            && !p.brief_grid()
+    }
+
+    /// Lynx-like Left: go up to the parent directory, as Enter on `..` does —
+    /// out of an archive's root or a find-file result list too.
+    async fn lynx_up(&mut self) {
+        if let Some((newcwd, focus)) = self.panels[self.active].parent_target() {
+            self.navigate_active(newcwd, focus).await;
+        }
+    }
+
+    /// Lynx-like Right: enter the directory under the cursor, or an archive
+    /// (or other file the panel browses as a directory). Unlike Enter it never
+    /// opens or runs a file, so it does nothing on one.
+    async fn lynx_down(&mut self) {
+        let p = &self.panels[self.active];
+        let Some(e) = p.current_entry() else { return };
+        let target = if !e.is_dir_like() && e.name != ".." {
+            if p.is_panelized() {
+                None
+            } else {
+                archive_target_under_cursor(p).or_else(|| native_target_under_cursor(p))
+            }
+        } else if let Some(paths) = p.result_paths.as_ref().filter(|_| e.name != "..") {
+            // In find-file results Enter shows a directory in its parent; the
+            // arrow goes into it.
+            paths.get(p.cursor).map(|path| (path.clone(), None))
+        } else {
+            p.target_dir_under_cursor()
+        };
+        if let Some((newcwd, focus)) = target {
+            self.navigate_active(newcwd, focus).await;
+        }
     }
 
     /// Switch panel `side` to `fmt`, building or dropping its directory tree as
@@ -1075,13 +1136,34 @@ impl AppState {
         let active = if self.active == 0 { 0 } else { 4 };
         self.menu = Some(
             MenuBarState::new(active, &self.session_list(), self.side_remote())
-                .with_sort(self.panel_sorts()),
+                .with_sort(self.panel_sorts())
+                .with_dotfiles(self.panel_hide_dotfiles()),
         );
     }
 
     /// Each panel's `[left, right]` sort settings, ticked in the Sort order submenus.
     pub(in crate::app::state) fn panel_sorts(&self) -> [crate::panel::sort::SortConfig; 2] {
         [self.panels[0].sort, self.panels[1].sort]
+    }
+
+    /// Whether each panel hides its dotfiles, for ticking the panel menus.
+    pub(in crate::app::state) fn panel_hide_dotfiles(&self) -> [bool; 2] {
+        [self.panels[0].hide_dotfiles, self.panels[1].hide_dotfiles]
+    }
+
+    /// Show or hide panel `side`'s dotfiles and dot-directories (Alt-., or the
+    /// panel menu), re-reading its listing — and its tree, in Tree view.
+    pub(in crate::app::state) async fn toggle_dotfiles(&mut self, side: usize) {
+        let p = &mut self.panels[side];
+        p.hide_dotfiles = !p.hide_dotfiles;
+        // A panelized result list is not a directory listing: leave it be, the
+        // setting applies from the next reload.
+        if !p.is_panelized() {
+            let _ = p.refresh().await;
+        }
+        if p.is_tree() {
+            p.build_tree().await;
+        }
     }
 
     pub(in crate::app::state) fn open_user_menu(&mut self) {

@@ -409,6 +409,12 @@ pub struct Config {
     /// enormous directories, where the re-listing costs more than it saves.
     /// (Missing from an old config → the struct default, `true`.)
     pub auto_refresh: bool,
+    /// Lynx-like motion (Midnight Commander's name for it): with the command
+    /// line empty, Left goes up to the parent directory and Right enters the
+    /// directory or archive under the cursor. (Missing from an old config →
+    /// off, the arrows' usual behaviour.)
+    #[serde(default)]
+    pub lynx_navigation: bool,
     /// End a partly-written row with an erase-to-end-of-line instead of padding
     /// it with spaces, so the terminal's own mouse selection copies each line
     /// without the trailing whitespace — the way Midnight Commander's does (see
@@ -482,6 +488,9 @@ pub struct Config {
     /// Each panel's persistent listing filter (`Alt-Shift-I`); empty = none.
     #[serde(default)]
     pub panel_filters: [String; 2],
+    /// Whether each panel hides its dotfiles and dot-directories (`Alt-.`).
+    #[serde(default)]
+    pub panel_hide_dotfiles: [bool; 2],
     /// Each panel's extra directory tabs, in tab order. Only plain-local tabs
     /// are saved — a remote one would need credentials we deliberately don't
     /// keep, exactly as for `panel_dirs`. Empty (the default, and what an older
@@ -535,6 +544,7 @@ impl Default for Config {
             command_prompt: true,
             nerd_font: false,
             auto_refresh: true,
+            lynx_navigation: false,
             strip_trailing_spaces: true,
             brief_columns: 2,
             command_history_max: 100,
@@ -551,6 +561,7 @@ impl Default for Config {
             bookmarks: Vec::new(),
             panel_dirs: [String::new(), String::new()],
             panel_filters: [String::new(), String::new()],
+            panel_hide_dotfiles: [false, false],
             panel_tabs: [Vec::new(), Vec::new()],
             panel_tab_active: [0, 0],
             split_horizontal: false,

@@ -102,6 +102,7 @@ impl AppState {
         entries.extend([
             cmd("&Reverse order", MenuAction::ToggleReverse(side)),
             cmd("&Directories first", MenuAction::ToggleDirsFirst(side)),
+            cmd("Show hidde&n files", MenuAction::ToggleHidden(side)),
             cmd("SFT&P connection...", MenuAction::Connect(side, Protocol::Sftp)),
             cmd("F&TP connection...", MenuAction::Connect(side, Protocol::Ftp)),
             cmd("FTPS c&onnection...", MenuAction::Connect(side, Protocol::Ftps)),
@@ -135,6 +136,11 @@ impl AppState {
                 "Details view: git activity",
                 BoolSetting::DetailsActivity,
                 self.config.details_activity,
+            ),
+            toggle(
+                "Lynx-like arrow navigation",
+                BoolSetting::LynxNavigation,
+                self.config.lynx_navigation,
             ),
             toggle(
                 "Strip trailing spaces on copy",
@@ -372,6 +378,9 @@ impl AppState {
             }
             BoolSetting::InternalEditor => {
                 self.config.use_internal_editor = !self.config.use_internal_editor
+            }
+            BoolSetting::LynxNavigation => {
+                self.config.lynx_navigation = !self.config.lynx_navigation
             }
             BoolSetting::AutoRefresh => {
                 self.config.auto_refresh = !self.config.auto_refresh;
